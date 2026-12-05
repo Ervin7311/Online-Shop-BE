@@ -8,12 +8,14 @@ import com.example.onlineshop.repositories.CardRepository;
 import com.example.onlineshop.repositories.OrderItemRepository;
 import com.example.onlineshop.repositories.OrderRepository;
 import com.example.onlineshop.repositories.ProductRepository;
+import jakarta.mail.MessagingException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -26,6 +28,7 @@ public class OrderService {
     private final OrderRepository orderRepository;
     private final OrderItemRepository orderItemRepository;
     private final ProductRepository productRepository;
+    private final EmailService emailService;
 
     public List<Order> findAllOrders() {
         return orderRepository.findAll();
@@ -68,6 +71,7 @@ public class OrderService {
         return dto;
     }
 
+    @Transactional
     public Order createOrderFromCart(Long userId, String shippingAddress, String paymentMethod) {
 
         List<Card> cartItems = cartRepository.findByUserId(userId);
@@ -80,8 +84,17 @@ public class OrderService {
             Product product = productRepository.findById(card.getProduct().getId())
                     .orElseThrow(() -> new RuntimeException("Product not found"));
 
+            int orderedQty = card.getQuantity();
+
+            if (orderedQty > product.getStockQuantity()) {
+                throw new RuntimeException(
+                        "Not enough stock for product: " + product.getName()
+                );
+            }
+
             BigDecimal price = product.getPrice();
-            BigDecimal quantity = BigDecimal.valueOf(card.getQuantity());
+            BigDecimal quantity = BigDecimal.valueOf(orderedQty);
+
             totalAmount = totalAmount.add(price.multiply(quantity));
         }
 
@@ -97,31 +110,41 @@ public class OrderService {
 
         order = orderRepository.save(order);
 
+        if (order.getItems() == null) {
+            order.setItems(new ArrayList<>());
+        }
+
         for (Card card : cartItems) {
 
             Product product = productRepository.findById(card.getProduct().getId())
                     .orElseThrow(() -> new RuntimeException("Product not found"));
 
-            int currentStock = product.getStockQuantity();
             int orderedQty = card.getQuantity();
 
-            if (orderedQty > currentStock) {
-                throw new RuntimeException("Not enough stock for product: " + product.getName());
-            }
+            product.setStockQuantity(
+                    product.getStockQuantity() - orderedQty
+            );
 
-            product.setStockQuantity(currentStock - orderedQty);
             productRepository.save(product);
 
             OrderItem item = new OrderItem();
             item.setOrder(order);
             item.setProduct(product);
-            item.setQuantity(card.getQuantity());
+            item.setQuantity(orderedQty);
             item.setPriceAtOrder(product.getPrice().doubleValue());
+
+            order.getItems().add(item);
 
             orderItemRepository.save(item);
         }
 
         cartRepository.deleteByUserId(userId);
+
+        try {
+            emailService.sendOrderConfirmation(order);
+        } catch (MessagingException e) {
+            throw new RuntimeException("Failed to send order confirmation email", e);
+        }
 
         return order;
     }
