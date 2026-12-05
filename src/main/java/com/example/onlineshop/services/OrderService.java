@@ -8,6 +8,7 @@ import com.example.onlineshop.repositories.CardRepository;
 import com.example.onlineshop.repositories.OrderItemRepository;
 import com.example.onlineshop.repositories.OrderRepository;
 import com.example.onlineshop.repositories.ProductRepository;
+import jakarta.mail.MessagingException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,6 +27,7 @@ public class OrderService {
     private final OrderRepository orderRepository;
     private final OrderItemRepository orderItemRepository;
     private final ProductRepository productRepository;
+    private final EmailService emailService;
 
     public List<Order> findAllOrders() {
         return orderRepository.findAll();
@@ -96,6 +98,12 @@ public class OrderService {
         order.setUpdatedAt(LocalDateTime.now());
 
         order = orderRepository.save(order);
+
+        try {
+            emailService.sendOrderConfirmation(order);
+        } catch (MessagingException e) {
+            throw new RuntimeException("Failed to send order confirmation email", e);
+        }
 
         for (Card card : cartItems) {
 
